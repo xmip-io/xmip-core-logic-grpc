@@ -3,7 +3,7 @@ name = "xmip-core-logic-grpc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-logic-grpc"
+repository = "https://github.com/xmip-io/xmip-core-logic-grpc"
 description = "gRPC logic technology: a /package.Service/Method path and a length-prefixed message become a named operation with protobuf arguments, and a result or status becomes a frame and grpc-status trailers again, on a stream of an HTTP/2 connection. A xmip-core-logic technology."
 publish.workspace = true
 

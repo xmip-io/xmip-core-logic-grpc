@@ -1,7 +1,7 @@
 # xmip-core-logic-grpc
 
 The `grpc` logic technology, a technology of
-[xmip-core-logic](https://github.com/IlleNilsson/xmip-core-logic): a /package.Service/Method path and a length-prefixed protobuf frame; a result is a frame with grpc-status 0, a fault a non-zero status with its message.
+[xmip-core-logic](https://github.com/xmip-io/xmip-core-logic): a /package.Service/Method path and a length-prefixed protobuf frame; a result is a frame with grpc-status 0, a fault a non-zero status with its message.
 
 ADR-0043: a Logic technology turns a Stream that arrived on a transport into a
 named operation with typed arguments, and an operation's result back into a
@@ -15,11 +15,11 @@ of its own, `content-type: application/grpc`, and the status —
 reply's `trailers` beside its headers and body. An outcome reads the
 trailers first, then the only header block of a Trailers-Only reply.
 HTTP/2 itself is `net::http2` in
-[xmip-core-library-net](https://github.com/IlleNilsson/xmip-core-library-net),
+[xmip-core-library-net](https://github.com/xmip-io/xmip-core-library-net),
 and the connection stays the transport's; the tests call a method across a
 loopback HTTP/2 connection to show the two fit.
 
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.

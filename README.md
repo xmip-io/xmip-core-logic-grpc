@@ -3,13 +3,8 @@
 The `grpc` logic technology, a technology of
 [xmip-core-logic](https://github.com/xmip-io/xmip-core-logic): a /package.Service/Method path and a length-prefixed protobuf frame; a result is a frame with grpc-status 0, a fault a non-zero status with its message.
 
-ADR-0043: a Logic technology turns a Stream that arrived on a transport into a
-named operation with typed arguments, and an operation's result back into a
-Stream, using a contract to type both. Both directions live here: a Receive
-Location reads invocations and writes replies, a Send Location writes requests
-and reads outcomes.
-
-gRPC rides HTTP/2 (ADR-0043, amended 2026-09-25): the message on a stream
+gRPC rides HTTP/2, version 2 of the Hypertext Transfer Protocol (ADR-0043,
+amendment 2026-09-25): the message on a stream
 of its own, `content-type: application/grpc`, and the status —
 `grpc-status`, with `grpc-message` for a fault — in the trailers, the
 reply's `trailers` beside its headers and body. An outcome reads the

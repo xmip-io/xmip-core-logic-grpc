@@ -29,6 +29,7 @@ const CONTENT_TYPE: &str = grpc::CONTENT_TYPE;
 const ARGUMENTS: &str = "application/protobuf";
 
 /// The gRPC technology.
+#[derive(Debug)]
 pub struct Grpc;
 
 /// The first message in a length-prefixed body, and whether it was flagged
@@ -44,9 +45,8 @@ fn frame(message: &[u8]) -> Result<Vec<u8>, LogicError> {
 /// `/package.Service/Method` into its two names.
 fn name_of(target: &str) -> Result<OperationName, LogicError> {
     let path = target
-        .split('?')
-        .next()
-        .unwrap_or(target)
+        .split_once('?')
+        .map_or(target, |(path, _)| path)
         .trim_start_matches('/');
     match path.split_once('/') {
         Some((service, method))
@@ -60,16 +60,17 @@ fn name_of(target: &str) -> Result<OperationName, LogicError> {
     }
 }
 
+/// The fields gRPC itself writes, which are never an operation's metadata.
+const PROTOCOL: [&str; 4] = ["content-type", "te", "grpc-status", "grpc-message"];
+
 fn metadata(headers: &[Header]) -> Vec<Header> {
     headers
         .iter()
         .filter(|h| {
-            let name = h.name.to_ascii_lowercase();
-            !name.starts_with(':')
-                && name != "content-type"
-                && name != "te"
-                && name != "grpc-status"
-                && name != "grpc-message"
+            !h.name.starts_with(':')
+                && !PROTOCOL
+                    .iter()
+                    .any(|protocol| h.name.eq_ignore_ascii_case(protocol))
         })
         .cloned()
         .collect()
@@ -181,6 +182,14 @@ mod tests {
     use super::*;
     use xcore::StreamId;
 
+    const HELD: &str = "a Stream in memory should be held";
+    const INVOKED: &str = "an arrival should name its operation";
+    const REPLIED: &str = "an outcome should be written back";
+    const REQUESTED: &str = "an invocation should be written as a request";
+    const ANSWERED: &str = "an answer should be read";
+    const FRAMED: &str = "a short message should be framed";
+    const TIMED: &str = "a read timeout should be set";
+
     fn stream(bytes: &[u8]) -> Stream {
         Stream::new(
             StreamId::new(1),
@@ -211,9 +220,9 @@ mod tests {
             headers: &fields,
             body: &body,
         };
-        let invocation = Grpc.invocation(&arrival).expect("an invocation");
+        let invocation = Grpc.invocation(&arrival).expect(INVOKED);
         let outcome = if invocation.operation.name == "GetOrder" {
-            let mut bytes = invocation.arguments.load().expect("held").to_vec();
+            let mut bytes = invocation.arguments.load().expect(HELD).to_vec();
             bytes.reverse();
             Outcome::Result(stream(&bytes))
         } else {
@@ -222,13 +231,15 @@ mod tests {
                 message: "no such method".into(),
             })
         };
-        let reply = Grpc.reply(&invocation, &outcome).expect("a reply");
+        let reply = Grpc.reply(&invocation, &outcome).expect(REPLIED);
         let status = reply
             .headers
             .iter()
             .find(|h| h.name == ":status")
-            .map_or(200, |h| h.value.parse().expect("a status"));
-        let mut answer = net::http::Response::new(status).body(reply.body.load().expect("held"));
+            .map_or(200, |h| {
+                h.value.parse().expect("the status should be a number")
+            });
+        let mut answer = net::http::Response::new(status).body(reply.body.load().expect(HELD));
         for header in reply.headers.iter().filter(|h| !h.name.starts_with(':')) {
             answer = answer.header(&header.name, &header.value);
         }
@@ -251,37 +262,45 @@ mod tests {
             parameters: vec![Header::new("x-request-id", "7")],
             contract: None,
         };
-        let request = Grpc.request(&invocation).expect("a request");
+        let request = Grpc.request(&invocation).expect(REQUESTED);
         let mut sent = net::http::Request::new(&request.method, request.target.clone())
             .header("Host", authority)
-            .body(request.body.load().expect("held"));
+            .body(request.body.load().expect(HELD));
         for header in &request.headers {
             sent = sent.header(&header.name, &header.value);
         }
-        let answer = client.send(&sent).expect("answered");
+        let answer = client.send(&sent).expect("the request should be answered");
         let reply = Reply {
             headers: headers(&answer.headers),
             body: stream(&answer.body),
             trailers: headers(&answer.trailers),
         };
-        let outcome = Grpc.outcome(&invocation, &reply).expect("an outcome");
+        let outcome = Grpc.outcome(&invocation, &reply).expect(ANSWERED);
         (answer, outcome)
     }
 
     #[test]
     fn a_method_is_called_across_a_loopback_http_2_connection() {
         let wait = Some(std::time::Duration::from_secs(10));
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let authority = listener.local_addr().expect("address").to_string();
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port should bind");
+        let authority = listener
+            .local_addr()
+            .expect("a bound listener should have an address")
+            .to_string();
         let far = std::thread::spawn(move || {
-            let (socket, _) = listener.accept().expect("accept");
-            socket.set_read_timeout(wait).expect("timeout");
-            net::http2::serve(socket, Box::new(|| 0), served).expect("served")
+            let (socket, _) = listener
+                .accept()
+                .expect("the connection should be accepted");
+            socket.set_read_timeout(wait).expect(TIMED);
+            net::http2::serve(socket, Box::new(|| 0), served)
+                .expect("the connection should be served")
         });
-        let socket = std::net::TcpStream::connect(&authority).expect("connect");
-        socket.set_read_timeout(wait).expect("timeout");
-        let mut client =
-            net::http2::Client::handshake(socket, "http", Box::new(|| 0)).expect("handshake");
+        let socket =
+            std::net::TcpStream::connect(&authority).expect("the listener should be reached");
+        socket.set_read_timeout(wait).expect(TIMED);
+        let mut client = net::http2::Client::handshake(socket, "http", Box::new(|| 0))
+            .expect("the HTTP/2 handshake should complete");
 
         let (answer, outcome) = call(&mut client, &authority, "GetOrder");
         assert_eq!(answer.header_value("content-type"), Some(CONTENT_TYPE));
@@ -289,7 +308,7 @@ mod tests {
         assert_eq!(answer.header_value("grpc-status"), None);
         assert_eq!(answer.body, [0, 0, 0, 0, 2, 0x2a, 0x08]);
         match outcome {
-            Outcome::Result(result) => assert_eq!(result.load().expect("held"), b"\x2a\x08"),
+            Outcome::Result(result) => assert_eq!(result.load().expect(HELD), b"\x2a\x08"),
             Outcome::Fault(fault) => panic!("unexpected {fault:?}"),
         }
 
@@ -303,12 +322,13 @@ mod tests {
             Outcome::Result(_) => panic!("expected UNIMPLEMENTED"),
         }
         client.close();
-        assert_eq!(far.join().expect("thread"), 2);
+        let streams = far.join().expect("the serving thread should not panic");
+        assert_eq!(streams, 2);
     }
 
     #[test]
     fn a_path_and_a_frame_become_the_operation_and_its_message() {
-        let body = stream(&frame(b"\x0a\x01X").expect("frame"));
+        let body = stream(&frame(b"\x0a\x01X").expect(FRAMED));
         let headers = vec![
             Header::new("x-request-id", "7"),
             Header::new("te", "trailers"),
@@ -319,12 +339,12 @@ mod tests {
             headers: &headers,
             body: &body,
         };
-        let invocation = Grpc.invocation(&arrival).expect("invocation");
+        let invocation = Grpc.invocation(&arrival).expect(INVOKED);
         assert_eq!(
             invocation.operation,
             OperationName::new("orders.OrderService", "PlaceOrder")
         );
-        assert_eq!(invocation.arguments.load().expect("held"), b"\x0a\x01X");
+        assert_eq!(invocation.arguments.load().expect(HELD), b"\x0a\x01X");
         assert_eq!(
             invocation.parameters,
             vec![Header::new("x-request-id", "7")]
@@ -356,20 +376,17 @@ mod tests {
         };
         let ok = Grpc
             .reply(&invocation, &Outcome::Result(stream(b"\x10\x2a")))
-            .expect("reply");
+            .expect(REPLIED);
         assert_eq!(ok.trailers, [Header::new("grpc-status", "0")]);
         assert!(!ok.headers.iter().any(|h| h.name.starts_with("grpc-")));
-        assert_eq!(
-            ok.body.load().expect("held"),
-            b"\x00\x00\x00\x00\x02\x10\x2a"
-        );
+        assert_eq!(ok.body.load().expect(HELD), b"\x00\x00\x00\x00\x02\x10\x2a");
         let fault = Fault {
             code: "NOT_FOUND".into(),
             message: "no such order".into(),
         };
         let refused = Grpc
             .reply(&invocation, &Outcome::Fault(fault))
-            .expect("reply");
+            .expect(REPLIED);
         assert!(refused.trailers.contains(&Header::new("grpc-status", "5")));
         assert!(refused.body.is_empty());
     }
@@ -382,21 +399,21 @@ mod tests {
             parameters: vec![Header::new("authorization", "Bearer t")],
             contract: None,
         };
-        let request = Grpc.request(&invocation).expect("request");
+        let request = Grpc.request(&invocation).expect(REQUESTED);
         assert_eq!(request.target, "/orders.OrderService/GetOrder");
         assert!(
             request
                 .headers
                 .contains(&Header::new("authorization", "Bearer t"))
         );
-        assert_eq!(request.body.load().expect("held")[..5], [0, 0, 0, 0, 2]);
+        assert_eq!(request.body.load().expect(HELD)[..5], [0, 0, 0, 0, 2]);
         let answered = Reply {
             trailers: vec![Header::new("grpc-status", "0")],
             headers: vec![Header::new(":status", "200")],
-            body: stream(&frame(b"\x10\x01").expect("frame")),
+            body: stream(&frame(b"\x10\x01").expect(FRAMED)),
         };
-        match Grpc.outcome(&invocation, &answered).expect("outcome") {
-            Outcome::Result(result) => assert_eq!(result.load().expect("held"), b"\x10\x01"),
+        match Grpc.outcome(&invocation, &answered).expect(ANSWERED) {
+            Outcome::Result(result) => assert_eq!(result.load().expect(HELD), b"\x10\x01"),
             Outcome::Fault(fault) => panic!("unexpected {fault:?}"),
         }
         // Trailers-Only: no body, the status in the one header block.
@@ -408,7 +425,7 @@ mod tests {
             ],
             body: stream(b""),
         };
-        match Grpc.outcome(&invocation, &refused).expect("outcome") {
+        match Grpc.outcome(&invocation, &refused).expect(ANSWERED) {
             Outcome::Fault(fault) => assert_eq!(
                 fault,
                 Fault {

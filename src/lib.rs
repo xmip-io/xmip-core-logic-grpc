@@ -26,7 +26,7 @@ use net::grpc;
 use stream::Stream;
 
 const CONTENT_TYPE: &str = grpc::CONTENT_TYPE;
-const ARGUMENTS: &str = "application/protobuf";
+const ARGUMENTS: &str = codec::mime::PROTOBUF;
 
 /// The gRPC technology.
 #[derive(Debug)]
@@ -96,11 +96,7 @@ impl Logic for Grpc {
         }
         Ok(Invocation {
             operation,
-            arguments: Stream::new(
-                arrival.body.id(),
-                message.to_vec(),
-                Some(ARGUMENTS.to_string()),
-            ),
+            arguments: Stream::new(arrival.body.id(), message.to_vec(), Some(ARGUMENTS.into())),
             parameters,
             contract: Some(ContractId("protobuf".to_string())),
         })
@@ -115,12 +111,12 @@ impl Logic for Grpc {
         Ok(match outcome {
             Outcome::Result(result) => Reply {
                 headers,
-                body: Stream::new(id, frame(result.load()?)?, Some(CONTENT_TYPE.to_string())),
+                body: Stream::new(id, frame(result.load()?)?, Some(CONTENT_TYPE.into())),
                 trailers: vec![Header::new("grpc-status", "0")],
             },
             Outcome::Fault(fault) => Reply {
                 headers,
-                body: Stream::new(id, Vec::new(), Some(CONTENT_TYPE.to_string())),
+                body: Stream::new(id, Vec::new(), Some(CONTENT_TYPE.into())),
                 trailers: vec![
                     Header::new(grpc::STATUS, status_code(fault)),
                     Header::new("grpc-message", fault.message.clone()),
@@ -145,7 +141,7 @@ impl Logic for Grpc {
             body: Stream::new(
                 invocation.arguments.id(),
                 frame(invocation.arguments.load()?)?,
-                Some(CONTENT_TYPE.to_string()),
+                Some(CONTENT_TYPE.into()),
             ),
         })
     }
@@ -172,7 +168,7 @@ impl Logic for Grpc {
         Ok(Outcome::Result(Stream::new(
             invocation.arguments.id(),
             message.to_vec(),
-            Some(ARGUMENTS.to_string()),
+            Some(ARGUMENTS.into()),
         )))
     }
 }
@@ -191,11 +187,7 @@ mod tests {
     const TIMED: &str = "a read timeout should be set";
 
     fn stream(bytes: &[u8]) -> Stream {
-        Stream::new(
-            StreamId::new(1),
-            bytes.to_vec(),
-            Some(CONTENT_TYPE.to_string()),
-        )
+        Stream::new(StreamId::new(1), bytes.to_vec(), Some(CONTENT_TYPE.into()))
     }
 
     fn headers(fields: &[(String, String)]) -> Vec<Header> {
@@ -210,7 +202,10 @@ mod tests {
     /// reversed and every other method unimplemented, and the reply as
     /// the answer on the same stream.
     fn served(request: &net::http::Request) -> net::http::Response {
-        assert_eq!(request.header_value("content-type"), Some(CONTENT_TYPE));
+        assert_eq!(
+            request.header_value(codec::header::CONTENT_TYPE),
+            Some(CONTENT_TYPE)
+        );
         assert_eq!(request.header_value("te"), Some("trailers"));
         let fields = headers(&request.headers);
         let body = stream(&request.body);
@@ -264,7 +259,7 @@ mod tests {
         };
         let request = Grpc.request(&invocation).expect(REQUESTED);
         let mut sent = net::http::Request::new(&request.method, request.target.clone())
-            .header("Host", authority)
+            .header(codec::header::HOST, authority)
             .body(request.body.load().expect(HELD));
         for header in &request.headers {
             sent = sent.header(&header.name, &header.value);
@@ -303,7 +298,10 @@ mod tests {
             .expect("the HTTP/2 handshake should complete");
 
         let (answer, outcome) = call(&mut client, &authority, "GetOrder");
-        assert_eq!(answer.header_value("content-type"), Some(CONTENT_TYPE));
+        assert_eq!(
+            answer.header_value(codec::header::CONTENT_TYPE),
+            Some(CONTENT_TYPE)
+        );
         assert_eq!(answer.trailer_value("grpc-status"), Some("0"));
         assert_eq!(answer.header_value("grpc-status"), None);
         assert_eq!(answer.body, [0, 0, 0, 0, 2, 0x2a, 0x08]);

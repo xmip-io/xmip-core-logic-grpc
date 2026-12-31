@@ -23,7 +23,7 @@ use logic::{
     Arrival, Fault, Header, Invocation, Logic, LogicError, OperationName, Outcome, Reply, Request,
 };
 use net::grpc;
-use stream::Stream;
+use stream::XmipStream;
 
 const CONTENT_TYPE: &str = grpc::CONTENT_TYPE;
 const ARGUMENTS: &str = codec::mime::PROTOBUF;
@@ -96,7 +96,7 @@ impl Logic for Grpc {
         }
         Ok(Invocation {
             operation,
-            arguments: Stream::new(arrival.body.id(), message.to_vec(), Some(ARGUMENTS.into())),
+            arguments: XmipStream::new(arrival.body.id(), message.to_vec(), Some(ARGUMENTS.into())),
             parameters,
             contract: Some(ContractId("protobuf".to_string())),
         })
@@ -111,12 +111,12 @@ impl Logic for Grpc {
         Ok(match outcome {
             Outcome::Result(result) => Reply {
                 headers,
-                body: Stream::new(id, frame(result.load()?)?, Some(CONTENT_TYPE.into())),
+                body: XmipStream::new(id, frame(result.load()?)?, Some(CONTENT_TYPE.into())),
                 trailers: vec![Header::new("grpc-status", "0")],
             },
             Outcome::Fault(fault) => Reply {
                 headers,
-                body: Stream::new(id, Vec::new(), Some(CONTENT_TYPE.into())),
+                body: XmipStream::new(id, Vec::new(), Some(CONTENT_TYPE.into())),
                 trailers: vec![
                     Header::new(grpc::STATUS, status_code(fault)),
                     Header::new("grpc-message", fault.message.clone()),
@@ -138,7 +138,7 @@ impl Logic for Grpc {
             ),
             method: "POST".to_string(),
             headers,
-            body: Stream::new(
+            body: XmipStream::new(
                 invocation.arguments.id(),
                 frame(invocation.arguments.load()?)?,
                 Some(CONTENT_TYPE.into()),
@@ -165,7 +165,7 @@ impl Logic for Grpc {
             }));
         }
         let (message, _) = unframe(reply.body.load()?)?;
-        Ok(Outcome::Result(Stream::new(
+        Ok(Outcome::Result(XmipStream::new(
             invocation.arguments.id(),
             message.to_vec(),
             Some(ARGUMENTS.into()),
@@ -176,7 +176,7 @@ impl Logic for Grpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::StreamId;
+    use xcore::XmipStreamId;
 
     const HELD: &str = "a Stream in memory should be held";
     const INVOKED: &str = "an arrival should name its operation";
@@ -186,8 +186,12 @@ mod tests {
     const FRAMED: &str = "a short message should be framed";
     const TIMED: &str = "a read timeout should be set";
 
-    fn stream(bytes: &[u8]) -> Stream {
-        Stream::new(StreamId::new(1), bytes.to_vec(), Some(CONTENT_TYPE.into()))
+    fn stream(bytes: &[u8]) -> XmipStream {
+        XmipStream::new(
+            XmipStreamId::new(1),
+            bytes.to_vec(),
+            Some(CONTENT_TYPE.into()),
+        )
     }
 
     fn headers(fields: &[(String, String)]) -> Vec<Header> {

@@ -11,6 +11,8 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+# The identity an arrival's content or an answer's result is given.
+xcore = { workspace = true }
 # The media types' and header fields' names, each written once.
 codec = { workspace = true }
 # A Technology depends on its parent Capability, never the reverse
@@ -23,9 +25,6 @@ contract = { workspace = true }
 # method across a loopback connection; the technology itself never sees a
 # connection (ADR-0043).
 net = { workspace = true }
-
-[dev-dependencies]
-xcore = { workspace = true }
 
 [lints]
 workspace = true

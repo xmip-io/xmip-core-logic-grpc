@@ -23,7 +23,8 @@ use logic::{
     Arrival, Fault, Header, Invocation, Logic, LogicError, OperationName, Outcome, Reply, Request,
 };
 use net::grpc;
-use stream::XmipStream;
+use stream::{BaseStream, XmipStream};
+use xcore::XmipStreamId;
 
 const CONTENT_TYPE: &str = grpc::CONTENT_TYPE;
 const ARGUMENTS: &str = codec::mime::PROTOBUF;
@@ -96,14 +97,18 @@ impl Logic for Grpc {
         }
         Ok(Invocation {
             operation,
-            arguments: XmipStream::new(arrival.body.id(), message.to_vec(), Some(ARGUMENTS.into())),
+            arguments: XmipStream::of(
+                arrival.id,
+                None,
+                BaseStream::new(message.to_vec(), Some(ARGUMENTS.into()))
+                    .with_context_of(arrival.body),
+            ),
             parameters,
             contract: Some(ContractId("protobuf".to_string())),
         })
     }
 
-    fn reply(&self, invocation: &Invocation, outcome: &Outcome) -> Result<Reply, LogicError> {
-        let id = invocation.arguments.id();
+    fn reply(&self, _invocation: &Invocation, outcome: &Outcome) -> Result<Reply, LogicError> {
         let headers = vec![
             Header::new(":status", "200"),
             Header::new("content-type", CONTENT_TYPE),
@@ -111,12 +116,12 @@ impl Logic for Grpc {
         Ok(match outcome {
             Outcome::Result(result) => Reply {
                 headers,
-                body: XmipStream::new(id, frame(result.load()?)?, Some(CONTENT_TYPE.into())),
+                body: BaseStream::new(frame(result.load()?)?, Some(CONTENT_TYPE.into())),
                 trailers: vec![Header::new("grpc-status", "0")],
             },
             Outcome::Fault(fault) => Reply {
                 headers,
-                body: XmipStream::new(id, Vec::new(), Some(CONTENT_TYPE.into())),
+                body: BaseStream::new(Vec::new(), Some(CONTENT_TYPE.into())),
                 trailers: vec![
                     Header::new(grpc::STATUS, status_code(fault)),
                     Header::new("grpc-message", fault.message.clone()),
@@ -138,15 +143,19 @@ impl Logic for Grpc {
             ),
             method: "POST".to_string(),
             headers,
-            body: XmipStream::new(
-                invocation.arguments.id(),
+            body: BaseStream::new(
                 frame(invocation.arguments.load()?)?,
                 Some(CONTENT_TYPE.into()),
             ),
         })
     }
 
-    fn outcome(&self, invocation: &Invocation, reply: &Reply) -> Result<Outcome, LogicError> {
+    fn outcome(
+        &self,
+        _invocation: &Invocation,
+        reply: &Reply,
+        id: XmipStreamId,
+    ) -> Result<Outcome, LogicError> {
         // The trailers first; a reply with no body may carry its status in
         // its only header block, which gRPC calls Trailers-Only.
         let field = |name: &str| {
@@ -166,7 +175,7 @@ impl Logic for Grpc {
         }
         let (message, _) = unframe(reply.body.load()?)?;
         Ok(Outcome::Result(XmipStream::new(
-            invocation.arguments.id(),
+            id,
             message.to_vec(),
             Some(ARGUMENTS.into()),
         )))
@@ -176,7 +185,8 @@ impl Logic for Grpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::XmipStreamId;
+
+    const ID: XmipStreamId = XmipStreamId::new(1);
 
     const HELD: &str = "a Stream in memory should be held";
     const INVOKED: &str = "an arrival should name its operation";
@@ -186,12 +196,12 @@ mod tests {
     const FRAMED: &str = "a short message should be framed";
     const TIMED: &str = "a read timeout should be set";
 
+    fn base(bytes: &[u8]) -> BaseStream {
+        BaseStream::new(bytes.to_vec(), Some(CONTENT_TYPE.into()))
+    }
+
     fn stream(bytes: &[u8]) -> XmipStream {
-        XmipStream::new(
-            XmipStreamId::new(1),
-            bytes.to_vec(),
-            Some(CONTENT_TYPE.into()),
-        )
+        XmipStream::of(ID, None, base(bytes))
     }
 
     fn headers(fields: &[(String, String)]) -> Vec<Header> {
@@ -212,8 +222,9 @@ mod tests {
         );
         assert_eq!(request.header_value("te"), Some("trailers"));
         let fields = headers(&request.headers);
-        let body = stream(&request.body);
+        let body = base(&request.body);
         let arrival = Arrival {
+            id: ID,
             target: &request.path,
             method: &request.method,
             headers: &fields,
@@ -271,10 +282,10 @@ mod tests {
         let answer = client.send(&sent).expect("the request should be answered");
         let reply = Reply {
             headers: headers(&answer.headers),
-            body: stream(&answer.body),
+            body: base(&answer.body),
             trailers: headers(&answer.trailers),
         };
-        let outcome = Grpc.outcome(&invocation, &reply).expect(ANSWERED);
+        let outcome = Grpc.outcome(&invocation, &reply, ID).expect(ANSWERED);
         (answer, outcome)
     }
 
@@ -330,12 +341,13 @@ mod tests {
 
     #[test]
     fn a_path_and_a_frame_become_the_operation_and_its_message() {
-        let body = stream(&frame(b"\x0a\x01X").expect(FRAMED));
+        let body = base(&frame(b"\x0a\x01X").expect(FRAMED));
         let headers = vec![
             Header::new("x-request-id", "7"),
             Header::new("te", "trailers"),
         ];
         let arrival = Arrival {
+            id: ID,
             target: "/orders.OrderService/PlaceOrder",
             method: "POST",
             headers: &headers,
@@ -351,8 +363,9 @@ mod tests {
             invocation.parameters,
             vec![Header::new("x-request-id", "7")]
         );
-        let short = stream(b"\x00\x00");
+        let short = base(b"\x00\x00");
         let arrival = Arrival {
+            id: ID,
             target: "/orders.OrderService/PlaceOrder",
             method: "POST",
             headers: &[],
@@ -360,6 +373,7 @@ mod tests {
         };
         assert!(Grpc.invocation(&arrival).is_err());
         let bad = Arrival {
+            id: ID,
             target: "/orders",
             method: "POST",
             headers: &[],
@@ -412,9 +426,9 @@ mod tests {
         let answered = Reply {
             trailers: vec![Header::new("grpc-status", "0")],
             headers: vec![Header::new(":status", "200")],
-            body: stream(&frame(b"\x10\x01").expect(FRAMED)),
+            body: base(&frame(b"\x10\x01").expect(FRAMED)),
         };
-        match Grpc.outcome(&invocation, &answered).expect(ANSWERED) {
+        match Grpc.outcome(&invocation, &answered, ID).expect(ANSWERED) {
             Outcome::Result(result) => assert_eq!(result.load().expect(HELD), b"\x10\x01"),
             Outcome::Fault(fault) => panic!("unexpected {fault:?}"),
         }
@@ -425,9 +439,9 @@ mod tests {
                 Header::new("grpc-status", "5"),
                 Header::new("grpc-message", "no such order"),
             ],
-            body: stream(b""),
+            body: base(b""),
         };
-        match Grpc.outcome(&invocation, &refused).expect(ANSWERED) {
+        match Grpc.outcome(&invocation, &refused, ID).expect(ANSWERED) {
             Outcome::Fault(fault) => assert_eq!(
                 fault,
                 Fault {
